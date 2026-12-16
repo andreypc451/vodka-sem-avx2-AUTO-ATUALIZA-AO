@@ -1,0 +1,135 @@
+name: Build Vodka sem AVX2
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Tag do Vodka, ex v0.7.6 (vazio = mais nova)'
+        required: false
+        default: ''
+      force:
+        description: 'Recompilar mesmo se a release ja existir'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: skuza-oss/vodka
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+      build: ${{ steps.pick.outputs.build }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_REF: ${{ inputs.ref }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          REF="$(echo "$IN_REF" | tr -d '[:space:]')"
+          if [ -z "$REF" ]; then
+            REF=$(git ls-remote --tags --refs "https://github.com/$UPSTREAM" \
+              | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | sed 's/-/~/' | sort -V | tail -n1 | sed 's/~/-/')
+          fi
+          if ! echo "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "::error::Tag invalida: '$REF'. Use algo como v0.7.6 (ou deixe vazio)."
+            exit 1
+          fi
+          if ! git ls-remote --exit-code --tags --refs "https://github.com/$UPSTREAM" "refs/tags/$REF" >/dev/null; then
+            echo "::error::A tag $REF nao existe em $UPSTREAM."
+            exit 1
+          fi
+          BUILD=true
+          if [ "$FORCE" != "true" ] && gh release view "$REF" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            BUILD=false
+            echo "A release $REF ja existe neste repositorio; nada a fazer."
+          fi
+          echo "ref=$REF"     >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 240
+    env:
+      REF: ${{ needs.check.outputs.ref }}
+    steps:
+      - name: Nao converter quebras de linha
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          path: patchrepo
+
+      - name: Baixar o Vodka original
+        shell: bash
+        run: |
+          git clone --quiet "https://github.com/$UPSTREAM.git" src
+          git -C src checkout --quiet "$REF"
+
+      - name: Aplicar o patch sem AVX2
+        shell: bash
+        working-directory: src
+        run: |
+          sed -i 's/\r$//' ../patchrepo/patches/no-avx2.patch
+          if ! git apply --whitespace=nowarn ../patchrepo/patches/no-avx2.patch; then
+            echo "::error title=Patch nao aplicou::O Vodka $REF mexeu em algo que o patch toca. Atualize patches/no-avx2.patch (veja o README)."
+            exit 1
+          fi
+
+      - name: Apontar o atualizador do launcher para este repositorio
+        shell: bash
+        working-directory: src
+        run: bash ../patchrepo/scripts/apply-fork-changes.sh "$GITHUB_REPOSITORY"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --global pnpm@11.21.0
+
+      - name: Atualizar Cargo.lock so do workspace (o patch adiciona dependencias)
+        shell: bash
+        working-directory: src
+        run: cargo update --workspace
+
+      - name: Commitar localmente (o script de release exige checkout limpo)
+        shell: bash
+        working-directory: src
+        run: |
+          git config user.email "ci@example.invalid"
+          git config user.name "ci"
+          git add -A
+          git commit --quiet -m "Vodka $REF sem AVX2"
+
+      - name: Compilar
+        working-directory: src
+        shell: pwsh
+        run: ./scripts/build-release.ps1 -SkipInstaller
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vodka-no-avx2-win64-${{ env.REF }}
+          path: |
+            src/dist/vodka-win64.zip
+            src/dist/SHA256SUMS.txt
+
+      - name: Publicar release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "$REF" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$REF" src/dist/vodka-win64.zip src/dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "${GITHUB_SHA}" \
+            --title "Vodka $REF sem AVX2" \
+            --notes "Vodka $REF (skuza-oss/vodka) com o patch sem AVX2, compilado automaticamente com target-cpu=ivybridge. Nao oficial. O launcher desta versao atualiza a partir deste repositorio."
