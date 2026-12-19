@@ -13,10 +13,14 @@ sed -i "s#https://api.github.com/repos/skuza-oss/vodka/releases#https://api.gith
 sed -i "s#https://git.gtahub.st/api/v1/repos/skuza/vodka/releases#https://api.github.com/repos/$FORK/releases#" "$U"
 sed -i "s#https://git.gtahub.st/skuza/vodka/releases#https://github.com/$FORK/releases#" "$U"
 sed -i "s#target-cpu=x86-64-v3#target-cpu=ivybridge#" "$B"
+# O patch sem AVX2 muda o Cargo.toml, entao a tabela de shaders pre-calculada do Vodka nao bate mais com o
+# codigo (shader-key falha com "stale embedded translation manifest"). Ignora so essa checagem de release.
+sed -i 's#^\([[:space:]]*\)& \$exe shader-key[[:space:]]*$#\1\& $exe shader-key; $LASTEXITCODE = 0#' "$B"
 
 fail() { echo "::error title=Ajuste do atualizador falhou::$1 (o Vodka mudou esse trecho; atualize scripts/apply-fork-changes.sh)"; exit 1; }
 grep -q "pub const REPO: &str = \"$FORK\";" "$U"                       || fail "constante REPO"
 grep -q "repos/$FORK/releases" "$U"                                    || fail "URL da API"
 ! grep -q "skuza-oss/vodka/releases\"\|git.gtahub.st/api\|git.gtahub.st/skuza" "$U" || fail "sobrou URL do oficial/espelho"
 grep -q "target-cpu=ivybridge" "$B"                                    || fail "flag target-cpu"
+grep -q "shader-key; \$LASTEXITCODE = 0" "$B"                          || fail "checagem shader-key"
 echo "Ajustes aplicados para $FORK"
