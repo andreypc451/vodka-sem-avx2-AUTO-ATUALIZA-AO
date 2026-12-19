@@ -12,7 +12,7 @@ sed -i "s#https://api.github.com/repos/skuza-oss/vodka/releases#https://api.gith
 # O espelho oficial (git.gtahub.st) entregaria o build com AVX2: aponta ele para este repositório.
 sed -i "s#https://git.gtahub.st/api/v1/repos/skuza/vodka/releases#https://api.github.com/repos/$FORK/releases#" "$U"
 sed -i "s#https://git.gtahub.st/skuza/vodka/releases#https://github.com/$FORK/releases#" "$U"
-sed -i "s#-C target-cpu=x86-64-v3#-C target-cpu=ivybridge#" "$B"
+sed -i "s#target-cpu=x86-64-v3#target-cpu=ivybridge#" "$B"
 
 fail() { echo "::error title=Ajuste do atualizador falhou::$1 (o Vodka mudou esse trecho; atualize scripts/apply-fork-changes.sh)"; exit 1; }
 grep -q "pub const REPO: &str = \"$FORK\";" "$U"                       || fail "constante REPO"
